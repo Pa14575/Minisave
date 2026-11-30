@@ -335,7 +335,6 @@ nav.bottom-nav{position:sticky;bottom:0;background:#fff;display:flex;justify-con
     <form id="campaignContributionForm">
       <label for="campaignAmount">Contribution Amount (GH₵)</label>
       <input type="number" id="campaignAmount" min="1" step="0.01" placeholder="Enter amount" required>
-      <p id="campaignFeeNote" style="font-size:13px;margin:-6px 0 10px;color:#d9ad45"></p>
       <label for="campaignNetwork">Payment Network</label>
       <select id="campaignNetwork" required>
         <option value="">Choose your network</option>
@@ -359,12 +358,13 @@ nav.bottom-nav{position:sticky;bottom:0;background:#fff;display:flex;justify-con
   <button type="button" class="page-back-button" onclick="showSection(null)">← Back to Dashboard</button>
   <h2>🎁 My Campaign Savings</h2>
   <p>Track your campaign savings activities and balance.</p>
+  <h3>🕒 Latest Activity</h3>
+  <button type="button" onclick="loadCampaignSavingsDetails()" style="background:#eaf0f7;color:#08172f;padding:8px 14px;margin-bottom:10px">↻ Refresh</button>
+  <div id="campaignSavingsHistory">Loading campaign savings history...</div>
+  <div class="balance-card campaign-balance-card"><div class="label">Current Campaign Savings Balance</div><div class="amount" id="campaignSavingsCurrentBalance">GH₵ 0.00</div></div>
   <div class="card"><h3>Approved Campaign Deposits</h3><div id="approvedCampaignDepositsTotal">GH₵ 0.00</div></div>
   <div class="card"><h3>Approved Profits</h3><div id="approvedCampaignProfitsTotal">GH₵ 0.00</div></div>
   <div class="card"><h3>Approved Campaign Withdrawals</h3><div id="approvedCampaignWithdrawalsTotal">GH₵ 0.00</div></div>
-  <div class="balance-card campaign-balance-card"><div class="label">Current Campaign Savings Balance</div><div class="amount" id="campaignSavingsCurrentBalance">GH₵ 0.00</div></div>
-  <h3>Campaign Savings Transaction History</h3>
-  <div id="campaignSavingsHistory">Loading campaign savings history...</div>
 </section>
 
 <!-- CAMPAIGN WITHDRAWAL -->
@@ -375,6 +375,7 @@ nav.bottom-nav{position:sticky;bottom:0;background:#fff;display:flex;justify-con
   <form id="campaignWithdrawalForm">
     <label for="campaignWithdrawAmount">Withdrawal Amount (GH₵)</label>
     <input type="number" id="campaignWithdrawAmount" min="1" step="0.01" placeholder="Enter amount" required>
+    <p id="campaignWithdrawFeeNote" style="font-size:13px;margin:-6px 0 10px;color:#d9ad45">A 1% withdrawal fee applies to every campaign withdrawal.</p>
     <label for="campaignWithdrawNetwork">Withdrawal Network</label>
     <select id="campaignWithdrawNetwork" required>
       <option value="">Choose your network</option>
@@ -504,7 +505,7 @@ function showSection(id) {
   const el = id ? $(id) : null;
   if (el) { el.classList.remove("hidden"); el.scrollTop = 0; }
   document.body.style.overflow = el ? "hidden" : "";
-  if (!el) window.scrollTo({ top: 0, behavior: "smooth" });
+  if (!el) { window.scrollTo({ top: 0, behavior: "smooth" }); refreshBalances(); }
 }
 function showCampaignBalance() { showSection("campaignSavingsDetailsPage"); loadCampaignSavingsDetails(); }
 
@@ -682,6 +683,20 @@ async function loadMyMinisaveAccount() {
   ]);
 }
 
+/* ---------- keep balances fresh ---------- */
+async function refreshBalances() {
+  const { data: { user } } = await db.auth.getUser();
+  if (!user) return;
+  const [w, cw] = await Promise.all([
+    db.from("wallets").select("balance").eq("user_id", user.id).maybeSingle(),
+    db.from("campaign_savings_wallets").select("balance").eq("user_id", user.id).maybeSingle()
+  ]);
+  if (!w.error) $("walletBalance").textContent = money(w.data?.balance);
+  if (!cw.error) $("campaignBalanceAmount").textContent = money(cw.data?.balance);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && appArea.style.display === "block") refreshBalances(); });
+setInterval(() => { if (!document.hidden && appArea.style.display === "block") refreshBalances(); }, 30000);
+
 /* ---------- campaign savings details ---------- */
 async function loadCampaignSavingsDetails() {
   const hist = $("campaignSavingsHistory");
@@ -689,10 +704,11 @@ async function loadCampaignSavingsDetails() {
   const { data: { user }, error: ae } = await db.auth.getUser();
   if (ae || !user) { hist.textContent = "Please sign in again."; return; }
 
-  const [w, t, q] = await Promise.all([
+  const [w, t, q, wq] = await Promise.all([
     db.from("campaign_savings_wallets").select("balance").eq("user_id", user.id).maybeSingle(),
     db.from("campaign_savings_transactions").select("transaction_type, amount, balance_after, description, campaign_name, created_at").eq("user_id", user.id).order("created_at", { ascending: false }),
-    db.from("campaign_deposit_requests").select("amount, campaign_name, status, created_at").eq("user_id", user.id)
+    db.from("campaign_deposit_requests").select("*").eq("user_id", user.id),
+    db.from("campaign_withdrawal_requests").select("*").eq("user_id", user.id)
   ]);
   if (w.error || t.error) { console.error(w.error || t.error); hist.textContent = "Could not load campaign savings details. Please try again."; return; }
   if (q.error) console.error("Deposit requests error:", q.error);
@@ -708,11 +724,23 @@ async function loadCampaignSavingsDetails() {
   // Approved deposits: if the admin did not log them as transactions, take them from the approved requests
   if (!rows.some(r => r.type === "deposit")) {
     reqs.filter(x => ["approved", "completed", "confirmed", "success", "successful"].includes(status(x)))
-      .forEach(x => rows.push({ type: "deposit", amount: Number(x.amount) - feeOf(x.amount), gross: Number(x.amount), fee: feeOf(x.amount), balance_after: null, description: "Approved campaign deposit", campaign_name: x.campaign_name, created_at: x.created_at }));
+      .forEach(x => rows.push({ type: "deposit", amount: Number(x.amount), balance_after: null, description: "Approved campaign deposit", campaign_name: x.campaign_name, created_at: x.created_at }));
   }
   // Pending deposits are shown in the history but are not counted in the totals
   reqs.filter(x => status(x) === "pending")
-    .forEach(x => rows.push({ type: "pending", amount: x.amount, balance_after: null, description: "Awaiting admin approval · 1% service fee (" + money(feeOf(x.amount)) + ") will be deducted", campaign_name: x.campaign_name, created_at: x.created_at }));
+    .forEach(x => rows.push({ type: "pending", amount: x.amount, balance_after: null, description: "Awaiting admin approval", campaign_name: x.campaign_name, created_at: x.created_at }));
+  if (wq.error) console.error("Withdrawal requests error:", wq.error);
+  const wreqs = wq.error ? [] : (wq.data || []);
+  if (!rows.some(r => r.type === "withdrawal")) {
+    wreqs.filter(x => ["approved", "completed", "paid"].includes(status(x)))
+      .forEach(x => rows.push({ type: "withdrawal", amount: x.amount, gross: Number(x.amount), fee: x.service_fee != null ? Number(x.service_fee) : feeOf(x.amount), feeKind: "withdrawal", balance_after: null, description: "Approved campaign withdrawal · " + (x.withdrawal_network || ""), campaign_name: x.campaign_name, created_at: x.created_at }));
+  }
+  wreqs.filter(x => status(x) === "pending")
+    .forEach(x => rows.push({ type: "pendingw", amount: x.amount, balance_after: null, description: "Awaiting approval · 1% withdrawal fee " + money(feeOf(x.amount)) + " · you will receive " + money(Number(x.amount) - feeOf(x.amount)), campaign_name: x.campaign_name, created_at: x.created_at }));
+  reqs.filter(x => status(x) === "rejected")
+    .forEach(x => rows.push({ type: "rejected", amount: x.amount, balance_after: null, description: "Deposit request rejected", campaign_name: x.campaign_name, created_at: x.created_at }));
+  wreqs.filter(x => status(x) === "rejected")
+    .forEach(x => rows.push({ type: "rejected", amount: x.amount, balance_after: null, description: "Withdrawal request rejected", campaign_name: x.campaign_name, created_at: x.created_at }));
   rows.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
   const sum = type => rows.filter(r => r.type === type).reduce((s, r) => s + Number(r.amount || 0), 0);
@@ -720,6 +748,7 @@ async function loadCampaignSavingsDetails() {
   $("approvedCampaignProfitsTotal").textContent = money(sum("profit"));
   $("approvedCampaignWithdrawalsTotal").textContent = money(sum("withdrawal"));
   $("campaignSavingsCurrentBalance").textContent = money(w.data?.balance);
+  $("campaignBalanceAmount").textContent = money(w.data?.balance);
 
   if (!rows.length) { hist.textContent = "No campaign savings transactions yet."; return; }
 
@@ -728,9 +757,11 @@ async function loadCampaignSavingsDetails() {
     profit:     { label: "Profit",          color: "#b7791f", sign: "+" },
     withdrawal: { label: "Withdrawal",      color: "#dc2626", sign: "−" },
     pending:    { label: "Pending deposit", color: "#718096", sign: "" },
+    pendingw:   { label: "Pending withdrawal", color: "#718096", sign: "" },
+    rejected:   { label: "Rejected",        color: "#a12b2b", sign: "" },
     other:      { label: "Transaction",     color: "#173c63", sign: "" }
   };
-  hist.innerHTML = rows.map(r => {
+  const drawCard = r => {
     const m = META[r.type], d = new Date(r.created_at);
     const when = d.toLocaleDateString("en-GH", { day: "numeric", month: "short", year: "numeric" }) + " · " +
                  d.toLocaleTimeString("en-GH", { hour: "2-digit", minute: "2-digit" });
@@ -741,11 +772,23 @@ async function loadCampaignSavingsDetails() {
       </div>
       <div style="font-size:14px;margin-top:10px;font-weight:600">${esc(r.description || r.campaign_name || "Campaign savings transaction")}</div>
       ${r.campaign_name && r.description ? `<div style="font-size:12px;color:#718096;margin-top:4px">${esc(r.campaign_name)}</div>` : ""}
-      ${r.fee != null ? `<div style="font-size:12px;color:#4a5568;margin-top:8px">Paid ${money(r.gross)} − 1% service fee ${money(r.fee)}</div>` : ""}
+      ${r.fee != null ? `<div style="font-size:12px;color:#4a5568;margin-top:8px">${r.feeKind === "withdrawal" ? "Requested " + money(r.gross) + " − 1% withdrawal fee " + money(r.fee) + " = received " + money(r.gross - r.fee) : "Paid " + money(r.gross) + " − 1% service fee " + money(r.fee)}</div>` : ""}
       ${r.balance_after != null ? `<div style="font-size:12px;color:#4a5568;margin-top:8px">Balance after: <b>${money(r.balance_after)}</b></div>` : ""}
       <div style="font-size:12px;color:#718096;margin-top:6px">${when}</div>
     </div>`;
-  }).join("");
+  };
+  const draw = all => {
+    hist.innerHTML = (all ? rows : rows.slice(0, 5)).map(drawCard).join("");
+    if (rows.length > 5) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = all ? "Show fewer" : "Show all activity (" + rows.length + ")";
+      b.style.cssText = "width:100%;background:#d9ad45;color:#101d35;margin:6px 0 14px";
+      b.onclick = () => draw(!all);
+      hist.appendChild(b);
+    }
+  };
+  draw(false);
 }
 
 /* ---------- Christmas campaign ---------- */
@@ -815,7 +858,7 @@ async function loadChristmasCampaign(userId, profile) {
       <hr><h4>🏆 Leaderboard</h4>${boardHTML}
       <hr><h4>Your Participation</h4>${join}
       <p style="font-size:12px;margin-top:14px">Only approved deposits requested after you join and within the campaign dates count. Campaign contributions use the full approved deposit amount before the 1% service fee.</p>
-      <p style="font-size:12px">Reward claims will open after the campaign closes and the administrator finalizes the winners.</p>`;
+      <p style="font-size:12px">After the campaign closes, the administrator finalizes the winners and sends each reward straight to the winner\'s wallet.</p>`;
 
     const jb = $("joinChristmasCampaign");
     if (jb) jb.addEventListener("click", async () => {
@@ -839,14 +882,13 @@ async function loadChristmasCampaign(userId, profile) {
   }
 }
 
-/* ---------- 1% campaign service fee ---------- */
-const SERVICE_FEE_RATE = 0.01;
-const feeOf = a => Math.round(Number(a || 0) * SERVICE_FEE_RATE * 100) / 100;
-$("campaignAmount").addEventListener("input", () => {
-  const a = Number($("campaignAmount").value);
-  $("campaignFeeNote").textContent = a > 0
-    ? "1% service fee: " + money(feeOf(a)) + "  →  added to your campaign balance: " + money(a - feeOf(a))
-    : "";
+/* ---------- 1% campaign withdrawal fee ---------- */
+const feeOf = a => Math.round(Number(a || 0) * 0.01 * 100) / 100;
+$("campaignWithdrawAmount").addEventListener("input", () => {
+  const a = Number($("campaignWithdrawAmount").value);
+  $("campaignWithdrawFeeNote").textContent = a > 0
+    ? "1% withdrawal fee: " + money(feeOf(a)) + "  →  you will receive: " + money(a - feeOf(a))
+    : "A 1% withdrawal fee applies to every campaign withdrawal.";
 });
 
 /* ---------- payments (shared) ---------- */
@@ -982,7 +1024,7 @@ $("campaignContributionForm").addEventListener("submit", async e => {
       amount, payment_network: network, momo_number: momo, transaction_reference: ref, status: "pending"
     });
     if (error) throw error;
-    say(msg, "Contribution submitted successfully! After the 1% service fee (" + money(feeOf(amount)) + "), " + money(amount - feeOf(amount)) + " will be added to your campaign balance once approved.");
+    say(msg, "Contribution submitted successfully! Your payment is PENDING verification. The full amount will be credited to your campaign balance once approved.");
     e.target.reset();
     closePay();
   } catch (err) {
@@ -1006,13 +1048,14 @@ $("campaignWithdrawalForm").addEventListener("submit", async e => {
     if (we) throw we;
     const bal = Number(w?.balance || 0);
     if (amount > bal) return say(msg, "Insufficient campaign balance. Available: " + money(bal));
+    if (!confirm("A 1% withdrawal fee (" + money(feeOf(amount)) + ") will be deducted.\nYou will receive " + money(amount - feeOf(amount)) + ".\n\nContinue?")) { say(msg, ""); return; }
     const { error } = await db.from("campaign_withdrawal_requests").insert({
       user_id: user.id, campaign_name: currentCampaign?.title || "Campaign", amount,
       withdrawal_network: network, withdrawal_number: num, status: "pending"
     });
     if (error) throw error;
     e.target.reset();
-    say(msg, "Withdrawal request submitted. It is pending administrator review.");
+    say(msg, "Withdrawal request submitted. After the 1% withdrawal fee (" + money(feeOf(amount)) + "), you will receive " + money(amount - feeOf(amount)) + " once approved.");
   } catch (err) {
     console.error(err);
     say(msg, "Unable to submit request: " + err.message);
