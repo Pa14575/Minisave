@@ -46,6 +46,8 @@ nav button.active{background:var(--blue);color:#fff}
 .badge.pending{background:#fff3cd;color:#8a6100}
 .badge.approved{background:#d1f5df;color:#146c3a}
 .badge.rejected{background:#fde0e0;color:#a12b2b}
+.badge.paid{background:#d1f5df;color:#146c3a}
+.badge.unpaid{background:#fff3cd;color:#8a6100}
 .notice{background:#fff8e5;border:1px solid #f1d88e;padding:13px;border-radius:10px;font-size:13px;line-height:1.5;margin-bottom:15px}
 .team-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
 .team-grid img,#campaignBannerPreview{display:none;object-fit:cover;border-radius:12px;margin-top:12px}
@@ -99,6 +101,8 @@ footer{text-align:center;color:var(--muted);font-size:12px;padding:25px}
     <button data-tab="transactions">Transactions</button>
     <button data-tab="commissions">Commissions</button>
     <button data-tab="campaigns">Campaign Management</button>
+    <button data-tab="campaignSummary">Campaign Summary</button>
+    <button data-tab="campaignProfit">Campaign Profit</button>
     <button data-tab="announcements">Announcements</button>
   </nav>
 
@@ -190,7 +194,6 @@ footer{text-align:center;color:var(--muted);font-size:12px;padding:25px}
     </div>
 
     <div class="panel"><h3>Campaign Leaderboard</h3><div id="campaignLeaderboard">No campaign selected.</div></div>
-    <div class="panel"><h3>Final Campaign Winners</h3><div id="campaignWinners">Winners have not been finalized.</div></div>
     <div class="panel"><h3>Campaign Participants</h3><div id="campaignParticipants">No campaign selected.</div></div>
 
     <div class="panel">
@@ -253,6 +256,51 @@ footer{text-align:center;color:var(--muted);font-size:12px;padding:25px}
 
   </section>
 
+  <!-- CAMPAIGN SUMMARY -->
+  <section id="campaignSummary" class="section">
+    <div class="panel">
+      <div class="topline">
+        <div><h2>📊 Campaign Summary</h2><p class="muted">Totals for all campaign deposits, withdrawals, profits and your commission.</p></div>
+        <button type="button" id="refreshCampaignSummary" class="ghost">Refresh</button>
+      </div>
+      <div class="grid">
+        <div class="stat"><small>Total Campaign Contributions (approved deposits)</small><strong id="sumContributions">—</strong></div>
+        <div class="stat"><small>Pending Campaign Deposits</small><strong id="sumPendingDeposits">—</strong></div>
+        <div class="stat"><small>Customers' Campaign Balances</small><strong id="sumCampaignWallets">—</strong></div>
+        <div class="stat"><small>Campaign Withdrawals Approved</small><strong id="sumWithdrawalsGross">—</strong></div>
+        <div class="stat"><small>Paid Out to Customers (after fee)</small><strong id="sumWithdrawalsPaid">—</strong></div>
+        <div class="stat"><small>Campaign Profits Sent</small><strong id="sumProfits">—</strong></div>
+        <div class="stat"><small>My Campaign Commission (all time)</small><strong id="sumCommissionAll">—</strong></div>
+        <div class="stat"><small>My Campaign Commission (current period)</small><strong id="sumCommissionPeriod">—</strong></div>
+      </div>
+      <p class="muted">Commission is the 1% withdrawal fee taken on approved campaign withdrawals. Withdrawals approved before the fee was introduced carry no commission.</p>
+    </div>
+    <div class="panel">
+      <h3>Campaign Commission Earned</h3>
+      <div id="campaignCommissionList">Loading...</div>
+    </div>
+  </section>
+
+  <!-- CAMPAIGN PROFIT -->
+  <section id="campaignProfit" class="section">
+    <div class="panel">
+      <h2>💰 Send Campaign Profit</h2>
+      <p class="muted">Pick a customer, enter their campaign profit, then press Send. It is added to their campaign savings balance and appears in their Campaign Savings history as a Profit.</p>
+      <form id="profitForm">
+        <datalist id="profitUserList"></datalist>
+        <div id="profitRows"></div>
+        <button type="button" id="addProfitRow" class="ghost">+ Add another customer</button>
+        <button type="submit" class="full">Send</button>
+        <p id="profitMessage" class="message" role="status"></p>
+      </form>
+    </div>
+    <div class="panel">
+      <h3>Recent Campaign Profits Sent</h3>
+      <button type="button" id="refreshProfits" class="ghost">Refresh</button>
+      <div id="profitHistory">Loading...</div>
+    </div>
+  </section>
+
   <!-- ANNOUNCEMENTS -->
   <section id="announcements" class="section panel">
     <h2>Send Announcement</h2>
@@ -284,15 +332,17 @@ const money = v => "GH₵ " + Number(v || 0).toFixed(2);
 const when = d => new Date(d).toLocaleString();
 let reportingStart = null;
 let selectedCampaignId = null;
+let selectedCampaignTitle = "";
 
 const inPeriod = r => !reportingStart || new Date(r.created_at) >= new Date(reportingStart);
+const feeOf = v => Math.round(Number(v || 0) * 0.01 * 100) / 100;
 const sum = (rows, f) => (rows || []).reduce((t, r) => t + Number(r[f] || 0), 0);
 
 /* ---------- UI helpers ---------- */
 function showLogin(msg = "") { $("loginView").hidden = false; $("dashboardView").hidden = true; $("loginMessage").textContent = msg; }
 function showDashboard() { $("loginView").hidden = true; $("dashboardView").hidden = false; }
 const tx = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
-function btn(text, cls, fn) { const b = tx("button", text, cls); b.onclick = () => fn(b); return b; }
+function btn(text, cls, fn) { const b = tx("button", text, cls); b.type = "button"; b.onclick = () => fn(b); return b; }
 
 function card(title, details, date, status) {
   const c = tx("div", "", "list-item");
@@ -340,7 +390,7 @@ async function loadRequestList(cfg) {
   const emails = await getEmails(rows.map(r => r.user_id));
   box.replaceChildren();
   rows.forEach(r => {
-    const c = card(money(r.amount), "Customer: " + (emails[r.user_id]?.email || "Email unavailable") + " | " + cfg.describe(r), r.created_at, r.status);
+    const c = card(cfg.title ? cfg.title(r) : money(r.amount), "Customer: " + (emails[r.user_id]?.email || "Email unavailable") + " | " + cfg.describe(r), r.created_at, r.status);
     if (r.status === "pending") cfg.actions(r, c);
     box.appendChild(c);
   });
@@ -363,7 +413,7 @@ const refreshAll = () => Promise.all([
   loadAdminOverview(), loadAdminDeposits(), loadAdminWithdrawals(),
   loadAdminCampaignDeposits(), loadAdminCampaignWithdrawals(),
   loadAdminCustomers(), loadAdminBalances(), loadAdminTransactions(), loadAdminCommissions(),
-  loadAdminCampaigns(), loadTeamCarouselSettings()
+  loadAdminCampaigns(), loadTeamCarouselSettings(), loadProfitUsers(), loadProfitHistory(), loadCampaignSummary()
 ]);
 
 async function loadReportingStart() {
@@ -443,12 +493,12 @@ const loadAdminWithdrawals = () => loadRequestList({
 /* ---------- campaign deposits / withdrawals ---------- */
 const loadAdminCampaignDeposits = () => loadRequestList({
   box: "campaignDepositsList", table: "campaign_deposit_requests", empty: "No campaign deposit requests.",
-  select: "id,user_id,campaign_name,amount,payment_network,momo_number,transaction_reference,status,created_at",
+  select: "*",
   describe: r => "Campaign: " + (r.campaign_name || "Campaign") + " | Network: " + r.payment_network + " | MoMo: " + r.momo_number + " | Reference: " + r.transaction_reference,
   actions: (r, c) => {
-    const after = [loadAdminCampaignDeposits, loadAdminOverview, loadAdminCampaigns];
+    const after = [loadAdminCampaignDeposits, loadAdminOverview, loadAdminCampaigns, loadCampaignSummary];
     c.append(
-      btn("Approve Campaign Deposit", "", b => reviewRequest("campaign_deposit_requests", r.id, "approved", "Approve this campaign deposit?", after, b)),
+      btn("Approve Campaign Deposit", "", b => rpcAction("approve_campaign_deposit", { p_request_id: String(r.id) }, "Approve this campaign deposit?\n\nThe full amount will be credited to the customer's campaign balance.", after, b)),
       btn("Reject", "ghost", b => reviewRequest("campaign_deposit_requests", r.id, "rejected", "Reject this campaign deposit?", after, b)));
   }
 });
@@ -456,11 +506,11 @@ const loadAdminCampaignDeposits = () => loadRequestList({
 const loadAdminCampaignWithdrawals = () => loadRequestList({
   box: "campaignWithdrawalsList", table: "campaign_withdrawal_requests", empty: "No campaign withdrawal requests.",
   select: "id,user_id,campaign_name,amount,withdrawal_network,withdrawal_number,status,created_at",
-  describe: r => "Campaign: " + (r.campaign_name || "Campaign") + " | Network: " + r.withdrawal_network + " | MoMo Number: " + r.withdrawal_number,
+  describe: r => "Campaign: " + (r.campaign_name || "Campaign") + " | Network: " + r.withdrawal_network + " | MoMo Number: " + r.withdrawal_number + " | 1% withdrawal fee: " + money(feeOf(r.amount)) + " | PAY CUSTOMER: " + money(Number(r.amount) - feeOf(r.amount)),
   actions: (r, c) => {
-    const after = [loadAdminCampaignWithdrawals, loadAdminOverview];
+    const after = [loadAdminCampaignWithdrawals, loadAdminOverview, loadCampaignSummary];
     c.append(
-      btn("Approve Campaign Withdrawal", "", b => reviewRequest("campaign_withdrawal_requests", r.id, "approved", "Confirm that you have paid this campaign withdrawal?", after, b)),
+      btn("Approve Campaign Withdrawal", "", b => rpcAction("approve_campaign_withdrawal", { p_request_id: String(r.id) }, "Pay the customer " + money(Number(r.amount) - feeOf(r.amount)) + " (1% withdrawal fee of " + money(feeOf(r.amount)) + " is deducted).\n\nApprove this withdrawal?", after, b)),
       btn("Reject", "ghost", b => reviewRequest("campaign_withdrawal_requests", r.id, "rejected", "Reject this campaign withdrawal?", after, b)));
   }
 });
@@ -600,11 +650,11 @@ async function loadAdminCampaigns() {
       statusBox.textContent = "No campaign has been created yet.";
       currentBox.textContent = "Create your first campaign using the form below.";
       ["campaignParticipants","campaignLeaderboard"].forEach(id => $(id).textContent = "No campaign selected.");
-      $("campaignWinners").textContent = "Winners have not been finalized.";
       return;
     }
     const c = campaigns.find(x => x.status === "active") || campaigns[0];
     selectedCampaignId = c.id;
+    selectedCampaignTitle = c.title;
 
     const [contrib, parts] = await Promise.all([
       db.from("campaign_contributions").select("amount").eq("campaign_id", c.id),
@@ -615,7 +665,10 @@ async function loadAdminCampaigns() {
 
     const total = sum(contrib.data, "amount");
     const progress = Number(c.target_amount) > 0 ? Math.min(100, total / Number(c.target_amount) * 100) : 0;
-    statusBox.textContent = "Campaign status: " + c.status.toUpperCase();
+    const hint = c.status === "active"
+      ? (new Date(c.ends_at) < new Date() ? " — the end date has passed: close the campaign, then send campaign profits from the Campaign Profit tab." : "")
+      : c.status === "closed" ? " — now send campaign profits from the Campaign Profit tab." : "";
+    statusBox.textContent = "Campaign status: " + c.status.toUpperCase() + hint;
 
     const el = tx("div", "", "list-item");
     const bar = document.createElement("progress");
@@ -627,11 +680,10 @@ async function loadAdminCampaigns() {
       tx("p", "Target progress: " + progress.toFixed(1) + "%"), bar);
     if (c.banner_url) { const img = document.createElement("img"); img.src = c.banner_url; img.alt = "Campaign banner"; img.style.cssText = "display:block;width:100%;max-width:400px;height:180px;object-fit:cover;border-radius:12px;margin:10px 0"; el.prepend(img); }
     if (c.status === "active") el.append(btn("Close Campaign", "secondary", () => closeAdminCampaign(c.id)));
-    if (c.status === "closed") el.append(btn("Finalize Winners", "secondary", () => finalizeCampaignWinners(c.id)));
     el.append(btn("Remove Campaign", "danger", () => deleteAdminCampaign(c.id)));
     currentBox.replaceChildren(el);
 
-    await Promise.all([loadCampaignParticipants(c.id), loadCampaignLeaderboard(c.id), loadCampaignWinners(c.id)]);
+    await Promise.all([loadCampaignParticipants(c.id), loadCampaignLeaderboard(c.id)]);
   } catch (error) {
     console.error("Campaign loading error:", error);
     statusBox.textContent = "Unable to load campaign: " + error.message;
@@ -661,39 +713,6 @@ async function loadCampaignLeaderboard(id) {
   if (error) { box.textContent = "Leaderboard error: " + error.message; return; }
   if (!data?.length) { box.textContent = "No contributions have been recorded yet."; return; }
   box.replaceChildren(...data.map(i => card("#" + i.rank + " — " + i.full_name, "Contribution: " + money(i.contribution_total))));
-}
-
-async function finalizeCampaignWinners(id) {
-  if (!confirm("Finalize the campaign winners?\n\nThe current contribution rankings will be frozen.\nWinners cannot be changed after finalization.\n\nMake sure all eligible deposits have been approved first.")) return;
-  const { data: existing, error: ce } = await db.from("campaign_winners").select("id").eq("campaign_id", id);
-  if (ce) return alert("Unable to check winners: " + ce.message);
-  if (existing?.length) { alert("Winners have already been finalized."); return loadCampaignWinners(id); }
-  const { data, error } = await db.rpc("finalize_campaign_winners", { p_campaign_id: id });
-  if (error) return alert("Unable to finalize winners: " + error.message);
-  alert(data + " campaign winner(s) finalized successfully.");
-  await loadAdminCampaigns();
-}
-
-async function loadCampaignWinners(id) {
-  const box = $("campaignWinners");
-  box.textContent = "Loading final winners...";
-  const { data: winners, error } = await db.from("campaign_winners").select("id,position,participant_id,reward_id,contribution_total").eq("campaign_id", id).order("position", { ascending: true });
-  if (error) { box.textContent = "Unable to load winners: " + error.message; return; }
-  if (!winners?.length) { box.textContent = "Winners have not been finalized."; return; }
-  const [p, r, cl] = await Promise.all([
-    db.from("campaign_participants").select("id,full_name").in("id", winners.map(w => w.participant_id)),
-    db.from("campaign_rewards").select("id,reward_name,reward_amount").in("id", winners.map(w => w.reward_id)),
-    db.from("campaign_reward_claims").select("participant_id,reward_id").eq("campaign_id", id)
-  ]);
-  const err = p.error || r.error || cl.error;
-  if (err) { box.textContent = "Unable to load winner details: " + err.message; return; }
-  box.replaceChildren(...winners.map(w => {
-    const person = p.data.find(x => x.id === w.participant_id), reward = r.data.find(x => x.id === w.reward_id);
-    const claimed = cl.data.some(x => x.participant_id === w.participant_id && x.reward_id === w.reward_id);
-    return card("Position " + w.position + " — " + (person?.full_name || "Unknown winner"),
-      "Reward: " + (reward?.reward_name || "Unknown reward") + " (" + money(reward?.reward_amount) + ") | Final contribution: " + money(w.contribution_total) +
-      " | " + (claimed ? "REWARD CLAIMED" : "NOT YET CLAIMED"));
-  }));
 }
 
 async function closeAdminCampaign(id) {
@@ -790,6 +809,143 @@ $("announcementForm").addEventListener("submit", async event => {
   }
 });
 
+/* ---------- campaign summary ---------- */
+async function loadCampaignSummary() {
+  const ids = ["sumContributions","sumPendingDeposits","sumCampaignWallets","sumWithdrawalsGross","sumWithdrawalsPaid","sumProfits","sumCommissionAll","sumCommissionPeriod"];
+  ids.forEach(id => $(id).textContent = "Loading...");
+  const list = $("campaignCommissionList");
+  list.textContent = "Loading...";
+  try {
+    const [dep, wd, wal, pro] = await Promise.all([
+      db.from("campaign_deposit_requests").select("*"),
+      db.from("campaign_withdrawal_requests").select("*").order("created_at", { ascending: false }),
+      db.from("campaign_savings_wallets").select("balance"),
+      db.from("campaign_savings_transactions").select("amount").eq("transaction_type", "profit")
+    ]);
+    const failed = [dep, wd, wal, pro].find(x => x.error);
+    if (failed) throw failed.error;
+
+    const is = (r, s) => String(r.status || "").toLowerCase() === s;
+    const fee = r => Number(r.service_fee || 0);
+    const approvedDeposits = dep.data.filter(r => is(r, "approved"));
+    const pendingDeposits = dep.data.filter(r => is(r, "pending"));
+    const approvedWithdrawals = wd.data.filter(r => is(r, "approved"));
+
+    const contributions = approvedDeposits.reduce((t, r) => t + Number(r.gross_amount ?? r.amount ?? 0), 0);
+    const gross = sum(approvedWithdrawals, "amount");
+    const commissionAll = approvedWithdrawals.reduce((t, r) => t + fee(r), 0);
+    const commissionPeriod = approvedWithdrawals.filter(inPeriod).reduce((t, r) => t + fee(r), 0);
+
+    $("sumContributions").textContent = money(contributions);
+    $("sumPendingDeposits").textContent = money(sum(pendingDeposits, "amount")) + " (" + pendingDeposits.length + ")";
+    $("sumCampaignWallets").textContent = money(sum(wal.data, "balance"));
+    $("sumWithdrawalsGross").textContent = money(gross);
+    $("sumWithdrawalsPaid").textContent = money(gross - commissionAll);
+    $("sumProfits").textContent = money(sum(pro.data, "amount"));
+    $("sumCommissionAll").textContent = money(commissionAll);
+    $("sumCommissionPeriod").textContent = money(commissionPeriod);
+
+    const earned = approvedWithdrawals.filter(r => fee(r) > 0);
+    if (!earned.length) { list.textContent = "No campaign commission has been earned yet."; return; }
+    const emails = await getEmails(earned.map(r => r.user_id));
+    list.replaceChildren(...earned.map(r => card("Commission: " + money(fee(r)),
+      "Customer: " + (emails[r.user_id]?.email || "Email unavailable") + " | Withdrawal: " + money(r.amount) +
+      " | Paid out: " + money(Number(r.amount) - fee(r)) + " | " + (r.withdrawal_network || ""), r.created_at)));
+  } catch (error) {
+    console.error("Campaign summary error:", error);
+    ids.forEach(id => $(id).textContent = "Unavailable");
+    list.textContent = "Could not load campaign summary: " + error.message;
+  }
+}
+
+/* ---------- campaign profit ---------- */
+let profitUsers = {}, profitNames = {};
+
+async function loadProfitUsers() {
+  const { data, error } = await db.from("profiles").select("id,email,full_name,role").order("full_name", { ascending: true });
+  if (error) { $("profitMessage").style.color = "#a12b2b"; $("profitMessage").textContent = "Could not load customers: " + error.message; return; }
+  profitUsers = {}; profitNames = {};
+  const list = $("profitUserList");
+  list.replaceChildren();
+  (data || []).filter(p => p.role !== "admin").forEach(p => {
+    const name = p.full_name || "Unnamed customer";
+    const label = name + " — " + (p.email || "no email");
+    profitUsers[label.toLowerCase()] = p.id;
+    (profitNames[name.toLowerCase()] = profitNames[name.toLowerCase()] || []).push(p.id);
+    const o = document.createElement("option");
+    o.value = label;
+    list.appendChild(o);
+  });
+}
+
+function addProfitRow() {
+  const row = tx("div", "", "list-item profit-row");
+  row.innerHTML = '<label>User name</label><input class="profit-name" list="profitUserList" placeholder="Start typing a customer name" autocomplete="off">' +
+                  '<label>Campaign profit (GH₵)</label><input class="profit-amount" type="number" min="0.01" step="0.01" placeholder="Amount">';
+  row.append(btn("Remove", "ghost", () => row.remove()));
+  $("profitRows").appendChild(row);
+}
+function resetProfitRows() { $("profitRows").replaceChildren(); for (let i = 0; i < 4; i++) addProfitRow(); }
+$("addProfitRow").onclick = addProfitRow;
+resetProfitRows();
+
+async function loadProfitHistory() {
+  const box = $("profitHistory");
+  box.textContent = "Loading...";
+  const { data, error } = await db.from("campaign_savings_transactions").select("user_id,amount,campaign_name,created_at")
+    .eq("transaction_type", "profit").order("created_at", { ascending: false }).limit(30);
+  if (error) { box.textContent = "Could not load history: " + error.message; return; }
+  if (!data?.length) { box.textContent = "No campaign profits have been sent yet."; return; }
+  const emails = await getEmails(data.map(x => x.user_id));
+  box.replaceChildren(...data.map(x => card("+ " + money(x.amount),
+    "Customer: " + (emails[x.user_id]?.name || "Customer") + " (" + (emails[x.user_id]?.email || "Email unavailable") + ") | " + (x.campaign_name || "Campaign"), x.created_at)));
+}
+
+$("profitForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const msg = $("profitMessage"), submit = event.target.querySelector('button[type="submit"]');
+  msg.style.color = "#a12b2b";
+  const entries = [], seen = new Set();
+  for (const row of document.querySelectorAll("#profitRows .profit-row")) {
+    const name = row.querySelector(".profit-name").value.trim();
+    const raw = row.querySelector(".profit-amount").value;
+    if (!name && !raw) continue;
+    const key = name.toLowerCase();
+    let id = profitUsers[key];
+    if (!id && profitNames[key]) {
+      if (profitNames[key].length > 1) { msg.textContent = "More than one customer is named \"" + name + "\". Pick the right one from the suggestions (it shows the email)."; return; }
+      id = profitNames[key][0];
+    }
+    if (!id) { msg.textContent = "\"" + name + "\" was not found. Please pick the customer from the suggestions list."; return; }
+    const amount = Number(raw);
+    if (!Number.isFinite(amount) || amount <= 0) { msg.textContent = "Enter a valid profit amount for " + name + "."; return; }
+    if (seen.has(id)) { msg.textContent = name + " appears more than once."; return; }
+    seen.add(id);
+    entries.push({ user_id: id, amount, label: name });
+  }
+  if (!entries.length) { msg.textContent = "Enter at least one customer and amount."; return; }
+
+  const lines = entries.map(x => "• " + x.label + ": " + money(x.amount)).join("\n");
+  if (!confirm("Send these campaign profits?\n\n" + lines + "\n\nThey will be added to each customer's campaign savings balance.")) return;
+
+  submit.disabled = true;
+  msg.textContent = "Sending...";
+  try {
+    const { data, error } = await db.rpc("send_campaign_profit", {
+      p_entries: entries.map(x => ({ user_id: x.user_id, amount: x.amount })),
+      p_campaign_name: selectedCampaignTitle || "MINISAVE Campaign"
+    });
+    if (error) throw error;
+    msg.style.color = "green";
+    msg.textContent = typeof data === "string" && data ? data : "Campaign profit sent.";
+    resetProfitRows();
+    await Promise.all([loadProfitHistory(), loadAdminBalances(), loadCampaignSummary()]);
+  } catch (error) {
+    console.error("Campaign profit error:", error);
+    msg.textContent = "Failed: " + error.message;
+  } finally { submit.disabled = false; }
+});
+
 /* ---------- reporting reset ---------- */
 $("clearHistoryBtn").onclick = async () => {
   if (!confirm("Start a new reporting period?\n\nOld deposits, withdrawals, transactions and commissions will disappear from the current dashboard view.\n\nCustomer wallet balances, accounts and savings goals will NOT change.\n\nPending requests will remain visible.\n\nContinue?")) return;
@@ -805,7 +961,9 @@ const TAB_LOADERS = {
   overview: loadAdminOverview, deposits: loadAdminDeposits, withdrawals: loadAdminWithdrawals,
   campaignDeposits: loadAdminCampaignDeposits, campaignWithdrawals: loadAdminCampaignWithdrawals,
   customers: loadAdminCustomers, balances: loadAdminBalances, transactions: loadAdminTransactions,
-  commissions: loadAdminCommissions, campaigns: loadAdminCampaigns
+  commissions: loadAdminCommissions, campaigns: loadAdminCampaigns,
+  campaignSummary: loadCampaignSummary,
+  campaignProfit: () => { loadProfitUsers(); loadProfitHistory(); }
 };
 document.querySelectorAll("nav [data-tab]").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav [data-tab]").forEach(x => x.classList.remove("active"));
@@ -818,7 +976,7 @@ Object.entries({
   refreshOverview: loadAdminOverview, refreshDeposits: loadAdminDeposits, refreshWithdrawals: loadAdminWithdrawals,
   refreshCampaignDeposits: loadAdminCampaignDeposits, refreshCampaignWithdrawals: loadAdminCampaignWithdrawals,
   refreshCustomers: loadAdminCustomers, refreshBalances: loadAdminBalances,
-  refreshTransactions: loadAdminTransactions, refreshCommissions: loadAdminCommissions
+  refreshTransactions: loadAdminTransactions, refreshCommissions: loadAdminCommissions, refreshProfits: loadProfitHistory, refreshCampaignSummary: loadCampaignSummary
 }).forEach(([id, fn]) => $(id).onclick = fn);
 
 $("loginForm").onsubmit = async event => {
